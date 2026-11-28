@@ -40,13 +40,19 @@ button:focus-visible{outline:3px solid #fff;outline-offset:2px}
 .bar i{display:block;height:100%;width:0;background:var(--gold)}
 .bar[hidden]{display:none}
 .list{background:rgba(0,0,0,.18);border:1px solid rgba(242,195,91,.35);border-radius:14px;padding:12px}
-.listhead{display:flex;justify-content:space-between;gap:8px;font-size:13px;color:var(--muted);margin-bottom:8px}
+.listhead{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:13px;color:var(--muted);margin-bottom:8px}
 .chips{display:flex;flex-wrap:wrap;gap:6px}
-.chips .c{display:inline-flex;align-items:center;min-height:36px;padding:0 4px 0 12px;border-radius:999px;background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.25);color:var(--ink);font-size:15px;font-weight:500;cursor:pointer}
-.chips .c.mine{background:rgba(242,195,91,.2);border-color:var(--gold);color:var(--gold);font-weight:900}
-.chips .c.on{background:var(--pink);border-color:var(--pink);color:#fff}
-.chips .c span{padding-right:8px}
-.chips .x{min-height:28px;min-width:28px;padding:0;border-radius:50%;background:rgba(0,0,0,.25);color:inherit;font-size:14px;line-height:1}
+.chips .c{display:inline-flex;align-items:center;gap:2px;padding:3px 4px 3px 0;border-radius:999px;background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.25);color:var(--ink)}
+.chips .c.mine{background:rgba(242,195,91,.2);border-color:var(--gold);color:var(--gold)}
+.chips .c.mine .play{font-weight:900}
+.chips .c.off{background:transparent;border-style:dashed;opacity:.55}
+.chips .c.off .play{text-decoration:line-through}
+.chips .c.on{background:var(--pink);border-color:var(--pink);color:#fff;opacity:1}
+.chips .play{min-height:36px;padding:0 6px 0 12px;background:none;color:inherit;font-size:15px;font-weight:500;border-radius:999px}
+.chips .x{min-height:32px;min-width:32px;padding:0;border-radius:50%;background:rgba(0,0,0,.25);color:inherit;font-size:14px;line-height:1}
+.listhead b{color:var(--gold)}
+.allp{min-height:32px;padding:0 12px;font-size:13px;font-weight:500;background:rgba(255,255,255,.1);color:var(--ink);border:1px solid rgba(242,195,91,.5);border-radius:999px}
+.hint[hidden]{display:none}.empty{color:var(--gold)}
 .hint{margin:8px 0 0;font-size:13px;color:var(--muted)}
 </style>
 </head>
@@ -67,9 +73,10 @@ button:focus-visible{outline:3px solid #fff;outline-offset:2px}
   <div class="meta"><span id="count">0 / 10</span><span class="chip" id="fx">還沒選效果</span></div>
 
   <section class="list" aria-label="輪播中的訊息">
-    <div class="listhead"><span>輪播中的訊息</span><span id="nowp"></span></div>
+    <div class="listhead"><span>輪播清單 · <b id="nowp"></b></span><button type="button" class="allp" id="allp"></button></div>
     <div class="chips" id="chips"></div>
-    <p class="hint">點一句馬上播放。你加的訊息是金色的，按 × 可以移除。</p>
+    <p class="hint">點文字馬上播放。預設句按 ✓ 就不排入輪播，按 ＋ 加回；你加的句子是金色的，按 × 移除。</p>
+    <p class="hint empty" id="empty" hidden>輪播清單是空的：輸入一句話，或把預設句加回來。</p>
   </section>
 
   <div class="row">
@@ -124,29 +131,57 @@ const PRESETS = ['早安！', '今天也要元氣滿滿', '祝你有美好的一
 let mine = [];
 try { mine = JSON.parse(localStorage.getItem('kimono-mine') || '[]').filter(s => typeof s === 'string').slice(0, 20); } catch (e) {}
 const saveMine = () => { try { localStorage.setItem('kimono-mine', JSON.stringify(mine)); } catch (e) {} };
-const allMsgs = () => [...mine, ...PRESETS.filter(p => !mine.includes(p))];
+let off = new Set();   // presets switched out of the rotation
+try { off = new Set(JSON.parse(localStorage.getItem('kimono-off') || '[]')); } catch (e) {}
+const saveOff = () => { try { localStorage.setItem('kimono-off', JSON.stringify([...off])); } catch (e) {} };
+const presetsShown = () => PRESETS.filter(p => !mine.includes(p));
+const allMsgs = () => [...mine, ...presetsShown().filter(p => !off.has(p))];
 let queue = [], pending = false;
 const slotLen = text => 3.2 + [...text].length * 0.15;   // seconds each message stays
 function shuffle(a) { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
 function nextMsg() {
-  if (!queue.length) { queue = shuffle(allMsgs()); if (queue.length > 1 && queue[0] === msg) queue.push(queue.shift()); }
-  return queue.shift();
+  const pool = allMsgs();
+  queue = queue.filter(v => pool.includes(v));
+  if (!queue.length) { queue = shuffle(pool); if (queue.length > 1 && queue[0] === msg) queue.push(queue.shift()); }
+  return queue.shift() || null;
+}
+function advance() {   // show the next message, or go quiet when the rotation is empty
+  const n = nextMsg();
+  if (n) show(n); else { msg = ''; L = null; particles = []; renderChips(); }
+}
+function changed() {   // rotation membership changed
+  queue = queue.filter(v => allMsgs().includes(v));
+  renderChips();
+  if (!msg && !pending) advance();
+}
+function chip(m, kind) {
+  const w = document.createElement('span');
+  const isOff = kind === 'preset' && off.has(m);
+  w.className = 'c' + (kind === 'mine' ? ' mine' : '') + (isOff ? ' off' : '') + (m === msg ? ' on' : '');
+  const b = document.createElement('button'); b.type = 'button'; b.className = 'play'; b.textContent = m;
+  b.setAttribute('aria-label', '播放「' + m + '」');
+  b.addEventListener('click', () => { startPlayback(); show(m); });
+  const x = document.createElement('button'); x.type = 'button'; x.className = 'x';
+  if (kind === 'mine') {
+    x.textContent = '×'; x.setAttribute('aria-label', '移除「' + m + '」');
+    x.addEventListener('click', () => { mine = mine.filter(v => v !== m); saveMine(); changed(); });
+  } else {
+    x.textContent = isOff ? '＋' : '✓';
+    x.setAttribute('aria-label', (isOff ? '加回輪播：' : '不排入輪播：') + m);
+    x.setAttribute('aria-pressed', String(!isOff));
+    x.addEventListener('click', () => { isOff ? off.delete(m) : off.add(m); saveOff(); changed(); });
+  }
+  w.append(b, x);
+  return w;
 }
 function renderChips() {
   const box = $('chips'); box.textContent = '';
-  for (const m of allMsgs()) {
-    const b = document.createElement('button'); b.type = 'button';
-    b.className = 'c' + (mine.includes(m) ? ' mine' : '') + (m === msg ? ' on' : '');
-    const sp = document.createElement('span'); sp.textContent = m; b.appendChild(sp);
-    b.addEventListener('click', () => { startPlayback(); show(m); });
-    if (mine.includes(m)) {
-      const x = document.createElement('button'); x.type = 'button'; x.className = 'x'; x.textContent = '×'; x.setAttribute('aria-label', '移除「' + m + '」');
-      x.addEventListener('click', ev => { ev.stopPropagation(); mine = mine.filter(v => v !== m); saveMine(); queue = queue.filter(v => v !== m); renderChips(); });
-      b.appendChild(x);
-    } else b.style.paddingRight = '8px';
-    box.appendChild(b);
-  }
-  $('nowp').textContent = `共 ${allMsgs().length} 句`;
+  mine.forEach(m => box.appendChild(chip(m, 'mine')));
+  presetsShown().forEach(m => box.appendChild(chip(m, 'preset')));
+  const n = allMsgs().length, pOn = presetsShown().filter(p => !off.has(p)).length;
+  $('nowp').textContent = n ? `輪播 ${n} 句` : '輪播是空的';
+  $('allp').textContent = pOn ? '預設全部不排' : '預設全部加回';
+  $('empty').hidden = n > 0;
 }
 
 function roll() {
@@ -240,7 +275,7 @@ function loop(now) {
   if (vid.readyState >= 2) ctx.drawImage(vid, 0, 0, W, H);
   else { ctx.fillStyle = '#2a0610'; ctx.fillRect(0, 0, W, H); }
   if (msg) { drawText(now); drawParticles(dt); }
-  if (msg && !pending && (now - startT) / 1000 > slotLen(msg)) show(nextMsg());
+  if (msg && !pending && (now - startT) / 1000 > slotLen(msg)) advance();
   requestAnimationFrame(loop);
 }
 requestAnimationFrame(loop);
@@ -283,7 +318,7 @@ async function show(text, delay = 250) {
 // warm up the three web fonts for every message, then start the rotation
 const allText = [...new Set([...PRESETS, ...mine].join(''))].join('');
 Promise.race([Promise.all(FONTS.map(f => document.fonts.load(`${f[0]} 80px "${f[1]}"`, allText).catch(() => {}))), new Promise(r => setTimeout(r, 3000))])
-  .finally(() => { if (!msg) show(nextMsg(), 400); });
+  .finally(() => { if (!msg && !pending) advance(); });
 renderChips();
 
 $('msg').addEventListener('input', e => {
@@ -304,7 +339,11 @@ $('f').addEventListener('submit', async e => {
   $('status').textContent = `「${t}」已加入輪播`;
   show(t);
 });
-$('reroll').addEventListener('click', () => { startPlayback(); show(nextMsg()); });
+$('reroll').addEventListener('click', () => { startPlayback(); advance(); });
+$('allp').addEventListener('click', () => {
+  const ps = presetsShown(), anyOn = ps.some(p => !off.has(p));
+  ps.forEach(p => anyOn ? off.add(p) : off.delete(p)); saveOff(); changed();
+});
 $('sound').addEventListener('click', () => { soundOn = !soundOn; startPlayback(); });
 
 // ----- record & download -----
@@ -329,7 +368,7 @@ function mime() {
 }
 let recording = false;
 $('rec').addEventListener('click', async () => {
-  if (recording || !msg) return;
+  if (recording || !(mine[0] || msg)) return;
   recording = true; $('rec').disabled = true; $('reroll').disabled = true;
   await startPlayback();
   const stream = cv.captureStream(30);
